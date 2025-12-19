@@ -1,0 +1,468 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Heart, RotateCcw, Play, Gift } from 'lucide-react';
+
+const App = () => {
+  // --- React State ---
+  const [gameState, setGameState] = useState('START'); // START, PLAYING, CRASHED, FINISHED, CLEARED
+  const [score, setScore] = useState(0);
+  const [lives, setLives] = useState(3);
+  
+  const canvasRef = useRef(null);
+  const requestRef = useRef(null);
+  const lastTimeRef = useRef(0);
+  
+  // --- Game Configuration ---
+  const CONFIG = {
+    WIDTH: 800,
+    HEIGHT: 450,
+    GRAVITY: 0.6,
+    JUMP_FORCE: -13,
+    GROUND_HEIGHT: 80,
+    BASE_SPEED: 5,
+    MAX_SPEED: 11,
+    PLAYER_SIZE: 80, 
+    MAX_SCORE: 100,
+  };
+
+  // --- Mutable Game Data ---
+  const stateRef = useRef({
+    player: { y: 0, dy: 0, isJumping: false, rotation: 0 },
+    obstacles: [],
+    speed: CONFIG.BASE_SPEED,
+    scoreFloat: 0,
+    distance: 0,
+    lastObstacleSpawn: 0,
+  });
+
+  // --- Drawing Helpers ---
+  
+  const drawHyrion = (ctx, x, y, size) => {
+    ctx.save();
+    ctx.translate(x + size / 2, y + size / 2);
+    ctx.rotate(stateRef.current.player.rotation);
+    ctx.translate(-size / 2, -size / 2);
+
+    // 1. 갈기 (Mane)
+    ctx.fillStyle = '#4cc9f0';
+    ctx.strokeStyle = '#4361ee';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.48, size * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 2. 귀 (Ears)
+    ctx.fillStyle = '#4361ee';
+    ctx.beginPath();
+    ctx.arc(size * 0.25, size * 0.25, size * 0.12, 0, Math.PI * 2);
+    ctx.arc(size * 0.75, size * 0.25, size * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffb3c1';
+    ctx.beginPath();
+    ctx.arc(size * 0.25, size * 0.25, size * 0.07, 0, Math.PI * 2);
+    ctx.arc(size * 0.75, size * 0.25, size * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3. 얼굴 (Face)
+    const faceGrad = ctx.createLinearGradient(0, size * 0.2, 0, size * 0.8);
+    faceGrad.addColorStop(0, '#4361ee');
+    faceGrad.addColorStop(1, '#3a0ca3');
+    ctx.fillStyle = faceGrad;
+    ctx.beginPath();
+    ctx.ellipse(size / 2, size * 0.55, size * 0.35, size * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. 왕관 (Crown)
+    ctx.fillStyle = '#fee440';
+    ctx.beginPath();
+    ctx.moveTo(size * 0.4, size * 0.25);
+    ctx.lineTo(size * 0.45, size * 0.15);
+    ctx.lineTo(size * 0.5, size * 0.25);
+    ctx.lineTo(size * 0.55, size * 0.15);
+    ctx.lineTo(size * 0.6, size * 0.25);
+    ctx.lineTo(size * 0.6, size * 0.3);
+    ctx.lineTo(size * 0.4, size * 0.3);
+    ctx.closePath();
+    ctx.fill();
+
+    // 5. 입가 (Muzzle)
+    ctx.fillStyle = 'white';
+    ctx.beginPath();
+    ctx.ellipse(size / 2, size * 0.65, size * 0.18, size * 0.13, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 6. 눈 (Eyes)
+    ctx.fillStyle = '#2b2d42';
+    ctx.beginPath();
+    ctx.ellipse(size * 0.4, size * 0.5, size * 0.035, size * 0.045, 0, 0, Math.PI * 2);
+    ctx.ellipse(size * 0.6, size * 0.5, size * 0.035, size * 0.045, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 7. 코 (Nose)
+    ctx.fillStyle = '#2b2d42';
+    ctx.beginPath();
+    ctx.moveTo(size * 0.46, size * 0.62);
+    ctx.quadraticCurveTo(size * 0.5, size * 0.57, size * 0.54, size * 0.62);
+    ctx.quadraticCurveTo(size * 0.5, size * 0.67, size * 0.46, size * 0.62);
+    ctx.fill();
+
+    // 8. 볼터치 (Cheeks)
+    ctx.fillStyle = 'rgba(255, 179, 193, 0.6)';
+    ctx.beginPath();
+    ctx.arc(size * 0.32, size * 0.62, size * 0.06, 0, Math.PI * 2);
+    ctx.arc(size * 0.68, size * 0.62, size * 0.06, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 9. 발 (Paws)
+    ctx.fillStyle = 'white';
+    ctx.strokeStyle = '#4361ee';
+    ctx.lineWidth = 2;
+    const legOffset = Math.sin(stateRef.current.distance * 0.1) * 5;
+    ctx.beginPath();
+    ctx.ellipse(size * 0.35, size * 0.82 + legOffset, size * 0.1, size * 0.08, 0, 0, Math.PI * 2);
+    ctx.ellipse(size * 0.65, size * 0.82 - legOffset, size * 0.1, size * 0.08, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  const drawObstacle = (ctx, obs) => {
+    ctx.save();
+    ctx.translate(obs.x, obs.y);
+    
+    if (obs.type === 'TREE') {
+      ctx.fillStyle = '#15803d';
+      ctx.beginPath();
+      ctx.moveTo(obs.w / 2, 0);
+      ctx.lineTo(0, obs.h * 0.7);
+      ctx.lineTo(obs.w, obs.h * 0.7);
+      ctx.fill();
+      ctx.fillStyle = '#166534';
+      ctx.beginPath();
+      ctx.moveTo(obs.w / 2, obs.h * 0.3);
+      ctx.lineTo(-obs.w * 0.2, obs.h);
+      ctx.lineTo(obs.w * 1.2, obs.h);
+      ctx.fill();
+    } else if (obs.type === 'GIFT') {
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(0, 0, obs.w, obs.h);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(obs.w * 0.4, 0, obs.w * 0.2, obs.h);
+      ctx.fillRect(0, obs.h * 0.4, obs.w, obs.h * 0.2);
+    } else { // BOOK
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(0, 0, obs.w, obs.h);
+      ctx.fillStyle = 'white';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText('HYU', 5, obs.h / 2 + 5);
+      ctx.fillStyle = '#172554';
+      ctx.fillRect(obs.w - 8, 0, 8, obs.h);
+    }
+    ctx.restore();
+  };
+
+  const drawBubble = (ctx, x, y, text) => {
+    ctx.save();
+    ctx.font = 'bold 18px sans-serif';
+    const textWidth = ctx.measureText(text).width;
+    const padding = 15;
+    const bw = textWidth + padding * 2;
+    const bh = 40;
+    const bx = x + 60;
+    const by = y - 30;
+
+    ctx.beginPath();
+    ctx.moveTo(bx, by + bh - 10);
+    ctx.lineTo(bx - 15, by + bh + 5);
+    ctx.lineTo(bx + 10, by + bh - 5);
+    ctx.fillStyle = 'white';
+    ctx.strokeStyle = 'black';
+    ctx.lineWidth = 3;
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 15);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'black';
+    ctx.fillText(text, bx + padding, by + bh / 2 + 6);
+    ctx.restore();
+  };
+
+  // --- Game Logic ---
+
+  const initGame = (resetLives = false) => {
+    stateRef.current = {
+      player: { y: CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT - CONFIG.PLAYER_SIZE, dy: 0, isJumping: false, rotation: 0 },
+      obstacles: [],
+      speed: CONFIG.BASE_SPEED,
+      scoreFloat: 0,
+      distance: 0,
+      lastObstacleSpawn: 0,
+    };
+    setScore(0);
+    if (resetLives) setLives(3);
+    lastTimeRef.current = performance.now();
+  };
+
+  const jump = useCallback(() => {
+    if (gameState !== 'PLAYING') return;
+    const { player } = stateRef.current;
+    if (!player.isJumping) {
+      player.dy = CONFIG.JUMP_FORCE;
+      player.isJumping = true;
+    }
+  }, [gameState]);
+
+  const gameLoop = (time) => {
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx) return;
+
+    const dt = (time - lastTimeRef.current) / 16.67;
+    lastTimeRef.current = time;
+
+    const state = stateRef.current;
+    const { player } = state;
+
+    if (gameState === 'PLAYING') {
+      state.scoreFloat += 0.03 * dt;
+      if (state.scoreFloat >= CONFIG.MAX_SCORE) {
+        state.scoreFloat = CONFIG.MAX_SCORE;
+        setGameState('CLEARED');
+      }
+      
+      if (Math.floor(state.scoreFloat) !== score) {
+        setScore(Math.floor(state.scoreFloat));
+      }
+
+      state.speed = CONFIG.BASE_SPEED + (state.scoreFloat / CONFIG.MAX_SCORE) * (CONFIG.MAX_SPEED - CONFIG.BASE_SPEED);
+
+      player.dy += CONFIG.GRAVITY * dt;
+      player.y += player.dy * dt;
+      player.rotation = player.isJumping ? Math.max(-0.2, player.dy * 0.02) : 0;
+
+      const groundLimit = CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT - CONFIG.PLAYER_SIZE;
+      if (player.y > groundLimit) {
+        player.y = groundLimit;
+        player.dy = 0;
+        player.isJumping = false;
+      }
+
+      state.distance += state.speed * dt;
+      if (state.distance - state.lastObstacleSpawn > 400 + Math.random() * 300) {
+        const types = ['TREE', 'GIFT', 'BOOK'];
+        state.obstacles.push({
+          x: CONFIG.WIDTH + 50,
+          y: groundLimit + 25,
+          w: 50,
+          h: 50,
+          type: types[Math.floor(Math.random() * types.length)]
+        });
+        state.lastObstacleSpawn = state.distance;
+      }
+
+      const pHit = { x: 75, y: player.y + 15, w: CONFIG.PLAYER_SIZE - 40, h: CONFIG.PLAYER_SIZE - 30 };
+      
+      for (let i = state.obstacles.length - 1; i >= 0; i--) {
+        const obs = stateRef.current.obstacles[i];
+        obs.x -= state.speed * dt;
+        
+        if (pHit.x < obs.x + obs.w && pHit.x + pHit.w > obs.x && pHit.y < obs.y + obs.h && pHit.y + pHit.w > obs.y) {
+          handleCrash();
+          break;
+        }
+        if (obs.x < -100) state.obstacles.splice(i, 1);
+      }
+    }
+
+    // --- Render ---
+    ctx.clearRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+    // Background
+    const sky = ctx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
+    sky.addColorStop(0, '#f0f9ff');
+    sky.addColorStop(1, '#e0f2fe');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+    // Ground
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT, CONFIG.WIDTH, CONFIG.GROUND_HEIGHT);
+    ctx.fillStyle = '#0e4194'; 
+    ctx.fillRect(0, CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT, CONFIG.WIDTH, 8);
+
+    // Obstacles
+    state.obstacles.forEach(obs => drawObstacle(ctx, obs));
+
+    // Player
+    drawHyrion(ctx, 60, player.y, CONFIG.PLAYER_SIZE);
+
+    // Crash Bubble
+    if (gameState === 'CRASHED' || gameState === 'FINISHED') {
+      drawBubble(ctx, 60, player.y, "아이쿠야! 😵");
+    }
+
+    requestRef.current = requestAnimationFrame(gameLoop);
+  };
+
+  const handleCrash = () => {
+    const nextLives = lives - 1;
+    setLives(nextLives);
+    setGameState(nextLives > 0 ? 'CRASHED' : 'FINISHED');
+  };
+
+  const startGame = () => {
+    initGame(gameState === 'FINISHED' || gameState === 'CLEARED');
+    setGameState('PLAYING');
+  };
+
+  // --- Effects ---
+  useEffect(() => {
+    requestRef.current = requestAnimationFrame(gameLoop);
+    return () => cancelAnimationFrame(requestRef.current);
+  }, [gameState, lives, score]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.code === 'Space' || e.code === 'ArrowUp') && !e.repeat) {
+        e.preventDefault();
+        if (gameState === 'START' || gameState === 'FINISHED' || gameState === 'CLEARED') startGame();
+        else if (gameState === 'PLAYING') jump();
+        else if (gameState === 'CRASHED') startGame();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [gameState, jump]);
+
+  return (
+    <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 p-4 font-sans select-none">
+      
+      <div className="relative w-full max-w-[800px] aspect-[16/9] bg-white rounded-[2.5rem] shadow-2xl overflow-hidden border-8 border-[#0e4194] ring-8 ring-blue-100">
+        
+        {/* Canvas */}
+        <canvas
+          ref={canvasRef}
+          width={CONFIG.WIDTH}
+          height={CONFIG.HEIGHT}
+          className="w-full h-full cursor-pointer"
+          onClick={() => {
+            if (gameState === 'PLAYING') jump();
+            else if (gameState === 'START' || gameState === 'FINISHED' || gameState === 'CLEARED' || gameState === 'CRASHED') startGame();
+          }}
+        />
+
+        {/* HUD Overlay */}
+        <div className="absolute top-0 left-0 right-0 p-8 flex justify-between items-start pointer-events-none z-20">
+          <div className="flex gap-2 bg-white/60 backdrop-blur-md p-3 rounded-3xl shadow-sm">
+            {[...Array(3)].map((_, i) => (
+              <Heart 
+                key={i} 
+                fill={i < lives ? "#ef4444" : "#e2e8f0"} 
+                stroke={i < lives ? "#ef4444" : "#94a3b8"}
+                className={`w-10 h-10 ${i < lives && gameState === 'PLAYING' ? 'animate-pulse' : ''}`}
+              />
+            ))}
+          </div>
+          
+          <div className="flex flex-col items-end bg-white/60 backdrop-blur-md p-4 rounded-3xl border border-white/80 shadow-sm">
+             <div className="text-3xl font-black text-[#0e4194]">
+               {score} <span className="text-sm opacity-60">/ 100 점</span>
+             </div>
+             <div className="w-32 h-3 bg-slate-200 rounded-full mt-2 overflow-hidden border border-slate-100">
+               <div 
+                 className="h-full bg-gradient-to-r from-yellow-300 to-yellow-500 transition-all duration-300" 
+                 style={{ width: `${score}%` }}
+               />
+             </div>
+          </div>
+        </div>
+
+        {/* Start Screen */}
+        {gameState === 'START' && (
+          <div className="absolute inset-0 bg-[#0e4194]/95 flex flex-col items-center justify-center text-white z-30 animate-in fade-in zoom-in">
+             <div className="w-40 h-40 mb-6 flex items-center justify-center animate-bounce">
+                <Gift size={80} className="text-[#fee440]" />
+             </div>
+            <h1 className="text-5xl font-black mb-2 tracking-tighter italic">HYRION DASH</h1>
+            <p className="text-blue-200 mb-10 text-lg font-medium">점수 100점을 향해 달려보세요!</p>
+            <button 
+              onClick={startGame}
+              className="group bg-[#fee440] text-[#0e4194] px-14 py-5 rounded-full font-black text-2xl hover:scale-110 transition-all shadow-[0_6px_0_#d4bc1c] active:shadow-none active:translate-y-1"
+            >
+              게임 시작!
+            </button>
+          </div>
+        )}
+
+        {/* Retry Screen */}
+        {gameState === 'CRASHED' && (
+          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm flex flex-col items-center justify-center z-30 animate-in zoom-in duration-200">
+            <div className="bg-white p-12 rounded-[3rem] shadow-2xl text-center border-8 border-[#0e4194]">
+              <h2 className="text-4xl font-black text-slate-800 mb-4">아이쿠야! 😵</h2>
+              <div className="text-xl mb-8">남은 도전 횟수: <span className="font-bold text-red-500 text-2xl">{lives}</span></div>
+              <button 
+                onClick={startGame}
+                className="bg-[#0e4194] text-white px-12 py-4 rounded-full font-black text-xl hover:bg-blue-800 transition-colors shadow-lg"
+              >
+                다시 달리기
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Game Over Screen (Finished) */}
+        {gameState === 'FINISHED' && (
+          <div className="absolute inset-0 bg-[#0e4194] flex flex-col items-center justify-center text-white z-40 animate-in slide-in-from-bottom duration-500 p-10">
+            <h2 className="text-6xl font-black mb-6 text-center leading-tight tracking-tighter drop-shadow-lg">
+              Happy Holidays! 🎄
+            </h2>
+            <div className="bg-white/10 px-12 py-6 rounded-[2.5rem] mb-10 border border-white/20">
+              <span className="text-3xl font-bold opacity-80 block mb-1">최종 점수</span>
+              <span className="text-5xl font-black text-[#fee440]">{score} 점</span>
+            </div>
+            <button 
+              onClick={startGame}
+              className="bg-white text-[#0e4194] px-12 py-4 rounded-full font-black text-xl hover:scale-105 transition-transform shadow-xl"
+            >
+              처음부터 다시하기
+            </button>
+          </div>
+        )}
+        
+        {/* Clear Screen */}
+        {gameState === 'CLEARED' && (
+          <div className="absolute inset-0 bg-gradient-to-br from-yellow-300 to-orange-500 flex flex-col items-center justify-center text-white z-40 animate-in zoom-in">
+            <h2 className="text-7xl font-black mb-6 drop-shadow-lg tracking-tighter">
+              Happy Holidays! 🎁
+            </h2>
+            <p className="text-2xl mb-10 font-bold text-white/90">축하합니다! 100점 만점으로 도착했어요!</p>
+            <div className="bg-white/20 backdrop-blur-md p-10 rounded-[4rem] border-4 border-white mb-10 shadow-2xl">
+              <span className="text-9xl font-black italic tracking-tighter">A+</span>
+            </div>
+            <button 
+              onClick={startGame}
+              className="bg-[#0e4194] text-white px-14 py-5 rounded-full font-black text-2xl shadow-2xl hover:bg-blue-800"
+            >
+              다시 도전하기
+            </button>
+          </div>
+        )}
+
+      </div>
+      
+      <div className="mt-8 text-slate-400 text-sm flex gap-6 font-medium">
+        <span>점프: Space / 클릭</span>
+        <span>•</span>
+        <span>목표: 100점 달성</span>
+        <span>•</span>
+        <span>Merry Christmas!</span>
+      </div>
+    </div>
+  );
+};
+
+export default App;
